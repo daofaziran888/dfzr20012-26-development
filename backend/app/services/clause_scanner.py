@@ -28,6 +28,8 @@ class ClauseScannerService(BaseModuleService):
         contract_name = str(values.get("被扫合同", ""))
 
         if clause_text and clause_text != "—":
+            # 留存原始输入文本，扫描证据包据此核对引文位置和输入指纹。
+            entry["_source_text"] = clause_text
             # 调用规则引擎进行扫描
             findings = scan_clause(clause_text)
             risk_summary = calculate_overall_risk(findings)

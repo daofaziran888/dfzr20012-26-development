@@ -5,8 +5,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any
+
+# 规则引擎版本：扫描证据包逐结论记录采用的规则版本，便于交接时复核。
+RULE_ENGINE_VERSION = "rule-engine-2026.1"
 
 # 规则定义：每条规则含关键词、正则模式、风险等级和建议
 RULES: list[dict[str, Any]] = [
@@ -201,6 +206,51 @@ def get_enabled_rules() -> list[dict[str, Any]]:
     return [rule for rule in RULES if rule["enabled"]]
 
 
+def rule_catalog_fingerprint() -> str:
+    """对当前启用的规则目录计算稳定指纹，证据包用它固定规则版本。
+
+    指纹只覆盖影响扫描结论的字段（ID、关键词、正则、等级、类别、启用态），
+    规则措辞调整不会改变版本，触发条件变化才会产生新指纹。
+    """
+    catalog = [
+        {
+            "id": rule["id"],
+            "keywords": rule["keywords"],
+            "patterns": rule["patterns"],
+            "risk_level": rule["risk_level"],
+            "category": rule["category"],
+            "enabled": rule["enabled"],
+        }
+        for rule in RULES
+    ]
+    encoded = json.dumps(catalog, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
+def locate_excerpts(clause_text: str, excerpts: list[str]) -> list[dict[str, Any]]:
+    """把命中片段换算为原文中的字符位置，引文可逐项核对位置。
+
+    返回 [{excerpt, start, end}]；片段在原文中找不到时 start/end 为 None，
+    并保留片段文本，不伪造位置。
+    """
+    located: list[dict[str, Any]] = []
+    cursor = 0
+    for excerpt in excerpts:
+        idx = clause_text.find(excerpt, cursor)
+        if idx < 0:
+            idx = clause_text.find(excerpt)
+        if idx >= 0:
+            located.append({
+                "excerpt": excerpt,
+                "start": idx,
+                "end": idx + len(excerpt),
+            })
+            cursor = idx + len(excerpt)
+        else:
+            located.append({"excerpt": excerpt, "start": None, "end": None})
+    return located
+
+
 def scan_clause(clause_text: str) -> list[dict[str, Any]]:
     """对单条合同条款执行规则扫描，返回命中的风险列表。
 
@@ -213,21 +263,33 @@ def scan_clause(clause_text: str) -> list[dict[str, Any]]:
         matched_keywords: list[str] = []
         matched_patterns: list[str] = []
         matched_excerpts: list[str] = []
+        matched_positions: list[dict[str, Any]] = []
 
         # 关键词匹配
         for kw in rule["keywords"]:
-            if kw in clause_text:
-                matched_keywords.append(kw)
-                # 提取关键词附近的上下文片段
-                idx = clause_text.find(kw)
-                start = max(0, idx - 15)
-                end = min(len(clause_text), idx + len(kw) + 15)
-                excerpt = clause_text[start:end].strip()
-                if start > 0:
-                    excerpt = "..." + excerpt
-                if end < len(clause_text):
-                    excerpt = excerpt + "..."
-                matched_excerpts.append(excerpt)
+            search_from = 0
+            while True:
+                idx = clause_text.find(kw, search_from)
+                if idx < 0:
+                    break
+                if kw not in matched_keywords:
+                    matched_keywords.append(kw)
+                    # 提取关键词附近的上下文片段（仅用于展示）
+                    start = max(0, idx - 15)
+                    end = min(len(clause_text), idx + len(kw) + 15)
+                    excerpt = clause_text[start:end].strip()
+                    if start > 0:
+                        excerpt = "..." + excerpt
+                    if end < len(clause_text):
+                        excerpt = excerpt + "..."
+                    matched_excerpts.append(excerpt)
+                # 位置记录始终使用原文逐字片段，保证可按字符偏移核对。
+                matched_positions.append({
+                    "excerpt": kw,
+                    "start": idx,
+                    "end": idx + len(kw),
+                })
+                search_from = idx + len(kw)
 
         # 正则模式匹配
         for pattern in rule["patterns"]:
@@ -235,6 +297,11 @@ def scan_clause(clause_text: str) -> list[dict[str, Any]]:
                 matched_patterns.append(pattern)
                 if match.group() not in matched_excerpts:
                     matched_excerpts.append(match.group())
+                matched_positions.append({
+                    "excerpt": match.group(),
+                    "start": match.start(),
+                    "end": match.end(),
+                })
 
         if matched_keywords or matched_patterns:
             # 判断命中程度：没有正则命中但有3个以上关键词命中才升级
@@ -247,6 +314,7 @@ def scan_clause(clause_text: str) -> list[dict[str, Any]]:
                 "matched_keywords": matched_keywords,
                 "matched_patterns": matched_patterns,
                 "matched_excerpts": matched_excerpts[:3],
+                "matched_positions": matched_positions[:5],
                 "suggestion": rule["suggestion"],
                 "resolution": rule["resolution"],
                 "hit_level": hit_level,

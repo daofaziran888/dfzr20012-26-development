@@ -15,6 +15,8 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 为 True 时通用资源路由拒绝登记与动作写入，模块只能走自己的专用接口。
+    DISABLE_GENERIC_WRITE = False
 
     def list_entries(
         self,

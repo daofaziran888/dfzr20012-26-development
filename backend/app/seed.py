@@ -300,4 +300,7 @@ SEED_ROWS: dict[str, list[dict[str, Any]]] = {
         "登记编号": "KNOW-0001", "负责人": "张法务",
         "生效版本": "v1", "备注说明": "典型：IP归属不清导致维权失败",
     }],
+    # 扫描证据能力：附件与证据包由业务流程动态登记，初始为空表。
+    "scan_attachment": [],
+    "evidence_package": [],
 }
